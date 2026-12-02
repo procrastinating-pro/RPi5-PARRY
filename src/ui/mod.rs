@@ -1,6 +1,7 @@
 //! Okno aplikacji: nawigacja, panel logu zadań, okna potwierdzeń.
 
 mod backup_tab;
+mod charts;
 mod imager_tab;
 mod manage;
 mod services;
@@ -353,7 +354,7 @@ impl eframe::App for App {
         egui::CentralPanel::default_margins().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(16))).show(ui, |ui| {
             theme::grid_background(ui.painter(), ui.max_rect());
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_max_width(980.0);
+                ui.set_max_width(ui.available_width().min(980.0));
                 match self.tab {
                     Tab::Imager => imager_tab::show(self, ui),
                     Tab::Connection => manage::connection(self, ui),

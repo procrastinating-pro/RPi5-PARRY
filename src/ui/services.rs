@@ -102,8 +102,14 @@ pub fn homelab(app: &mut App, ui: &mut egui::Ui) {
                     w::port_row(ui, "Port WWW", &mut c.gitea_port);
                 }
                 w::port_row(ui, "Port SSH", &mut c.gitea_ssh_port);
+                w::text_row(ui, "Login administratora", &mut c.gitea_admin_user);
+                w::text_row(ui, "E-mail administratora", &mut c.gitea_admin_email);
+                w::password_row(ui, "Hasło administratora", &mut c.gitea_admin_password);
             });
-            w::hint(ui, "Hasło bazy PostgreSQL jest generowane automatycznie i przechowywane na Pi.");
+            ui.checkbox(&mut c.gitea_signups, "Zezwalaj na rejestrację nowych kont");
+            w::hint(ui, "Gitea startuje od razu skonfigurowana – bez kreatora instalacji w przeglądarce.");
+            w::hint(ui, "Hasło administratora: wymagane przy pierwszym wdrożeniu; wpisane później zmienia hasło. Nie jest zapisywane.");
+            w::hint(ui, "Hasło bazy PostgreSQL i klucz SECRET_KEY są generowane automatycznie i przechowywane na Pi.");
         });
         ui.add_space(8.0);
     }
@@ -119,7 +125,7 @@ pub fn homelab(app: &mut App, ui: &mut egui::Ui) {
                 uid: 1000,
                 gid: 1000,
             };
-            match homelab::validate(&app.cfg.homelab).and_then(|_| homelab::build_compose(&app.cfg.homelab, &r, "<generowane>")) {
+            match homelab::validate(&app.cfg.homelab).and_then(|_| homelab::build_compose(&app.cfg.homelab, &r, &homelab::GiteaSecrets::placeholder())) {
                 Ok(y) => {
                     app.services.preview = Some(y);
                     app.services.preview_err = None;

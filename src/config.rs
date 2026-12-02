@@ -3,6 +3,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Gitea rezerwuje nazwę „admin”, więc domyślnie bierzemy lokalnego użytkownika.
+fn gitea_default_admin() -> String {
+    let u = local_user();
+    if u.is_empty() || u == "admin" || u == "root" { "gitadmin".into() } else { u }
+}
+
 fn local_user() -> String {
     std::env::var("USER").unwrap_or_else(|_| "pi".into())
 }
@@ -163,6 +169,12 @@ pub struct HomelabSettings {
 
     pub gitea_port: u16,
     pub gitea_ssh_port: u16,
+    pub gitea_admin_user: String,
+    pub gitea_admin_email: String,
+    /// Potrzebne tylko przy pierwszym wdrożeniu (lub do zmiany hasła) – nie jest zapisywane.
+    #[serde(skip)]
+    pub gitea_admin_password: String,
+    pub gitea_signups: bool,
 }
 
 impl Default for HomelabSettings {
@@ -192,6 +204,10 @@ impl Default for HomelabSettings {
             vw_signups: true,
             gitea_port: 3000,
             gitea_ssh_port: 2222,
+            gitea_admin_user: gitea_default_admin(),
+            gitea_admin_email: format!("{}@rpi.home", gitea_default_admin()),
+            gitea_admin_password: String::new(),
+            gitea_signups: false,
         }
     }
 }

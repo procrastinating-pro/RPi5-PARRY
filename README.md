@@ -91,7 +91,7 @@ Przy domyślnym IP `192.168.1.250` i włączonym Caddy (porty WWW w LAN są wted
 |---|---|---|
 | **Pi-hole** | `https://pihole.home/admin` | DNS na porcie 53, w Tailscale `172.28.0.10` |
 | **Vaultwarden** | `https://vault.home` | Po założeniu konta wyłącz rejestrację w aplikacji i wdróż ponownie |
-| **Gitea** | `https://git.home`, SSH port `2222` | Dane bazy PostgreSQL są uzupełnione automatycznie |
+| **Gitea** | `https://git.home`, SSH port `2222` | Konfiguracja i konto administratora z zakładki HomeLab (bez kreatora instalacji) |
 | **Samba** | `smb://rpi.home/DyskNAS`, Windows: `\\rpi.home\DyskNAS` | Login i hasło z zakładki HomeLab |
 | **Tailscale** | — | Stan: `docker exec tailscale tailscale status` |
 

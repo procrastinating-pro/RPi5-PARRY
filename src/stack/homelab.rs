@@ -57,6 +57,9 @@ pub fn validate(c: &HomelabSettings) -> Result<()> {
             bail!("Hasło Samby nie może zawierać znaku ';' (ograniczenie obrazu dperson/samba)");
         }
     }
+    if c.gitea {
+        validate_gitea_admin(c)?;
+    }
     if c.tailscale && !c.ts_authkey.trim().starts_with("tskey-") {
         bail!("Klucz Tailscale powinien zaczynać się od 'tskey-'");
     }
@@ -68,7 +71,49 @@ pub fn validate(c: &HomelabSettings) -> Result<()> {
     Ok(())
 }
 
-pub fn build_compose(c: &HomelabSettings, r: &Resolved, gitea_db_pass: &str) -> Result<String> {
+/// Nazwy zarezerwowane przez Gitea (nie można ich użyć jako loginu).
+const GITEA_RESERVED: &[&str] = &[
+    "admin", "api", "assets", "attachments", "avatar", "avatars", "captcha", "commits", "debug", "error",
+    "explore", "favicon.ico", "ghost", "issues", "login", "manifest.json", "metrics", "milestones", "new",
+    "notifications", "org", "pulls", "raw", "repo", "repo-avatars", "robots.txt", "search", "serviceworker.js",
+    "ssh_info", "swagger.v1.json", "user", "v2", "gitea-actions",
+];
+
+fn validate_gitea_admin(c: &HomelabSettings) -> Result<()> {
+    let u = c.gitea_admin_user.trim();
+    util::validate_username(u).map_err(|_| anyhow::anyhow!("Login administratora Gitea '{u}' jest nieprawidłowy (małe litery, cyfry, '_', '-')"))?;
+    if GITEA_RESERVED.contains(&u) {
+        bail!("Login '{u}' jest zarezerwowany w Gitea – wybierz inny");
+    }
+    let e = c.gitea_admin_email.trim();
+    let valid_email = e.split_once('@').is_some_and(|(a, d)| {
+        !a.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')
+    }) && e.chars().all(|ch| ch.is_ascii_alphanumeric() || "@._+-".contains(ch));
+    if !valid_email {
+        bail!("Podaj poprawny e-mail administratora Gitea (np. ja@rpi.home)");
+    }
+    if !c.gitea_admin_password.is_empty() && c.gitea_admin_password.chars().count() < 8 {
+        bail!("Hasło administratora Gitea musi mieć co najmniej 8 znaków");
+    }
+    Ok(())
+}
+
+/// Sekrety Gitea przechowywane na Pi (generowane przy pierwszym wdrożeniu).
+#[derive(Default, Clone)]
+pub struct GiteaSecrets {
+    pub db_pass: String,
+    /// SECRET_KEY – bez niego Gitea użyłaby publicznie znanej wartości domyślnej.
+    pub secret_key: String,
+}
+
+impl GiteaSecrets {
+    pub fn placeholder() -> Self {
+        Self { db_pass: "<generowane>".into(), secret_key: "<generowane>".into() }
+    }
+}
+
+pub fn build_compose(c: &HomelabSettings, r: &Resolved, gitea: &GiteaSecrets) -> Result<String> {
+    let gitea_db_pass = gitea.db_pass.as_str();
     let mut comp = Compose::default();
     let tz = c.timezone.as_str();
 
@@ -173,6 +218,10 @@ pub fn build_compose(c: &HomelabSettings, r: &Resolved, gitea_db_pass: &str) -> 
             .env("GITEA__server__SSH_DOMAIN", &domain)
             .env("GITEA__server__ROOT_URL", &root_url)
             .env("GITEA__server__SSH_PORT", c.gitea_ssh_port.to_string())
+            // konfiguracja z aplikacji zamiast kreatora instalacji w przeglądarce
+            .env("GITEA__security__INSTALL_LOCK", "true")
+            .env("GITEA__security__SECRET_KEY", &gitea.secret_key)
+            .env("GITEA__service__DISABLE_REGISTRATION", (!c.gitea_signups).to_string())
             .port(format!("{}:22", c.gitea_ssh_port))
             .volume("./gitea/data:/data")
             .volume("/etc/timezone:/etc/timezone:ro")
@@ -275,7 +324,14 @@ elif grep -q '"userns-remap"' /etc/docker/daemon.json 2>/dev/null; then
   systemctl restart docker
   for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
 fi
-remap_chown() { if [ -n "$REMAP_UID" ]; then chown -R "$REMAP_UID:$REMAP_GID" "$@"; fi; }
+# Zmienia właściciela tylko plików spoza zakresu dockremap (np. utworzonych przez roota hosta).
+# Pliki należące już do użytkowników w kontenerach (postgres=70, git=1000, pihole…) zostają nietknięte.
+remap_chown() {
+  [ -n "$REMAP_UID" ] || return 0
+  local cnt
+  cnt=$(awk -F: '$1=="dockremap"{print $3; exit}' /etc/subuid 2>/dev/null || true)
+  find "$@" \( -uid -"$REMAP_UID" -o -uid +"$((REMAP_UID + ${cnt:-65536} - 1))" \) -exec chown -h "$REMAP_UID:$REMAP_GID" {} +
+}
 
 if [ "$PIHOLE" = 1 ]; then
   install -d pihole/etc-pihole pihole/etc-dnsmasq.d
@@ -305,14 +361,25 @@ fi
 if [ "$VW" = 1 ]; then install -d vaultwarden; remap_chown vaultwarden; fi
 if [ "$GITEA" = 1 ]; then
   install -d gitea/data gitea/postgres
-  if [ -n "$REMAP_UID" ]; then remap_chown gitea/data gitea/postgres; else chown -R "$OWNER_UID:$OWNER_GID" gitea/data; fi
+  if [ -n "$REMAP_UID" ]; then remap_chown gitea/data; else chown -R "$OWNER_UID:$OWNER_GID" gitea/data; fi
+  # PostgreSQL (obraz alpine) działa jako uid/gid 70 – jego pliki muszą do niego należeć.
+  # Naprawa po starszych wersjach programu, które zmieniały właściciela na roota kontenera.
+  PG_UID=$(( ${REMAP_UID:-0} + 70 )); PG_GID=$(( ${REMAP_GID:-0} + 70 ))
+  if [ -f gitea/postgres/PG_VERSION ]; then
+    if [ "$(stat -c %u gitea/postgres/PG_VERSION)" != "$PG_UID" ]; then
+      msg "Naprawa uprawnień plików PostgreSQL (uid $PG_UID)"
+      chown -R "$PG_UID:$PG_GID" gitea/postgres
+    fi
+  elif [ -n "$REMAP_UID" ]; then
+    chown "$REMAP_UID:$REMAP_GID" gitea/postgres
+  fi
 fi
 if [ "$CADDY" = 1 ]; then install -d caddy/data caddy/config; remap_chown caddy/data caddy/config; fi
 "#;
 
 const DEPLOY_POST: &str = r#"
 chown "$OWNER_UID:$OWNER_GID" docker-compose.yml
-[ "$GITEA" = 1 ] && chown "$OWNER_UID:$OWNER_GID" gitea/.db_pass || true
+[ "$GITEA" = 1 ] && chown "$OWNER_UID:$OWNER_GID" gitea/.db_pass gitea/.secret_key || true
 msg "Pobieranie obrazów i uruchamianie kontenerów"
 docker compose pull
 docker compose up -d --remove-orphans
@@ -330,8 +397,79 @@ if [ "$CADDY" = 1 ]; then
     sleep 1
   done
 fi
+if [ "$GITEA" = 1 ]; then
+GITEA_ADMIN
+fi
 docker compose ps
 ok "HomeLab działa."
+"#;
+
+fn deploy_post() -> String {
+    DEPLOY_POST.replace("GITEA_ADMIN\n", GITEA_ADMIN_SCRIPT.trim_start_matches('\n'))
+}
+
+/// Odczyt istniejących sekretów Gitea. SECRET_KEY bierzemy też z app.ini, jeśli Gitea
+/// była wcześniej skonfigurowana kreatorem w przeglądarce (zmiana klucza unieważniłaby 2FA).
+const GITEA_READ_SECRETS: &str = r#"
+echo "db=$(cat "$DOCKER_DIR/gitea/.db_pass" 2>/dev/null || true)"
+K=$(cat "$DOCKER_DIR/gitea/.secret_key" 2>/dev/null || true)
+INI="$DOCKER_DIR/gitea/data/gitea/conf/app.ini"
+if [ -z "$K" ] && [ -f "$INI" ]; then
+  K=$(sed -n 's/^[[:space:]]*SECRET_KEY[[:space:]]*=[[:space:]]*//p' "$INI" | head -n1 | tr -d '\r`"' || true)
+fi
+echo "key=$K"
+"#;
+
+fn parse_gitea_secrets(out: &str) -> GiteaSecrets {
+    let mut g = GiteaSecrets::default();
+    for l in out.lines() {
+        match l.split_once('=') {
+            Some(("db", v)) => g.db_pass = v.trim().to_string(),
+            Some(("key", v)) => g.secret_key = v.trim().to_string(),
+            _ => {}
+        }
+    }
+    // akceptujemy tylko bezpieczne znaki (wartości trafiają do docker-compose.yml)
+    let safe = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+/=".contains(c));
+    if !safe(&g.db_pass) { g.db_pass.clear(); }
+    if !safe(&g.secret_key) { g.secret_key.clear(); }
+    g
+}
+
+/// Utworzenie konta administratora Gitea (lub zmiana hasła, jeśli konto istnieje).
+/// Hasło trafia do kontenera przez zmienną środowiskową, nie w linii poleceń docker.
+const GITEA_ADMIN_SCRIPT: &str = r#"
+  msg "Gitea: oczekiwanie na uruchomienie"
+  USERS=""; LAST_ERR=""
+  for i in $(seq 1 60); do
+    if USERS=$(docker exec -u git gitea gitea admin user list 2>&1); then break; fi
+    LAST_ERR=$(printf '%s\n' "$USERS" | tail -n 3)
+    USERS=""
+    sleep 2
+  done
+  if [ -z "$USERS" ]; then
+    warn "Gitea nie odpowiada – konto administratora nie zostało utworzone."
+    [ -n "$LAST_ERR" ] && warn "Ostatni błąd: $LAST_ERR"
+    warn "Końcówka logu Gitea:"
+    docker logs --tail 15 gitea 2>&1 | sed 's/^/    /' >&2 || true
+    exit 1
+  fi
+  if printf '%s\n' "$USERS" | awk -v u="$GITEA_ADMIN_USER" 'NR>1 && tolower($2)==tolower(u){f=1} END{exit !f}'; then
+    if [ -n "$GITEA_ADMIN_PASS" ]; then
+      docker exec -u git -e GITEA_ADMIN_PASS gitea sh -c \
+        'gitea admin user change-password --username "$1" --password "$GITEA_ADMIN_PASS" --must-change-password=false' _ "$GITEA_ADMIN_USER"
+      ok "Gitea: zmieniono hasło administratora $GITEA_ADMIN_USER"
+    else
+      ok "Gitea: administrator $GITEA_ADMIN_USER już istnieje"
+    fi
+  elif [ -n "$GITEA_ADMIN_PASS" ]; then
+    docker exec -u git -e GITEA_ADMIN_PASS gitea sh -c \
+      'gitea admin user create --admin --username "$1" --email "$2" --password "$GITEA_ADMIN_PASS" --must-change-password=false' _ "$GITEA_ADMIN_USER" "$GITEA_ADMIN_EMAIL"
+    ok "Gitea: utworzono administratora $GITEA_ADMIN_USER"
+  else
+    warn "Gitea: brak konta $GITEA_ADMIN_USER – wpisz hasło administratora w zakładce HomeLab i wdróż ponownie"
+    exit 1
+  fi
 "#;
 
 /// Pełne wdrożenie: wykrycie faktów → hasło bazy Gitea → generowanie → wysłanie → uruchomienie.
@@ -358,21 +496,21 @@ pub fn deploy(c: &HomelabSettings, ssh: &Ssh, t: &TaskCtx) -> Result<Resolved> {
     };
     t.log(format!("IP: {}, katalog: {}", r.rpi_ip, r.docker_dir));
 
-    let mut gitea_pass = String::new();
+    let mut gitea = GiteaSecrets::default();
     if c.gitea {
-        let existing = ssh.run(
-            &RemoteScript::new().env("DOCKER_DIR", &r.docker_dir).body("cat \"$DOCKER_DIR/gitea/.db_pass\" 2>/dev/null || true").build(),
-            true,
-            None,
-        )?;
-        gitea_pass = existing.trim().to_string();
-        if gitea_pass.is_empty() {
-            gitea_pass = util::random_hex(16)?;
+        let out = ssh.run(&RemoteScript::new().env("DOCKER_DIR", &r.docker_dir).body(GITEA_READ_SECRETS).build(), true, None)?;
+        gitea = parse_gitea_secrets(&out);
+        if gitea.db_pass.is_empty() {
+            gitea.db_pass = util::random_hex(16)?;
             t.log("Wygenerowano nowe hasło bazy Gitea.");
+        }
+        if gitea.secret_key.is_empty() {
+            gitea.secret_key = util::random_hex(32)?;
+            t.log("Wygenerowano nowy klucz SECRET_KEY Gitea.");
         }
     }
 
-    let compose = build_compose(c, &r, &gitea_pass)?;
+    let compose = build_compose(c, &r, &gitea)?;
     let mut script = RemoteScript::new()
         .env("DOCKER_DIR", &r.docker_dir)
         .env("NAS_DIR", &r.nas_dir)
@@ -382,6 +520,9 @@ pub fn deploy(c: &HomelabSettings, ssh: &Ssh, t: &TaskCtx) -> Result<Resolved> {
         .flag("TS", c.tailscale)
         .flag("VW", c.vaultwarden)
         .flag("GITEA", c.gitea)
+        .env("GITEA_ADMIN_USER", c.gitea_admin_user.trim())
+        .env("GITEA_ADMIN_EMAIL", c.gitea_admin_email.trim())
+        .env("GITEA_ADMIN_PASS", &c.gitea_admin_password)
         .flag("CADDY", c.caddy)
         .body(DEPLOY_PRE)
         .file("$DOCKER_DIR/docker-compose.yml", &compose, "600");
@@ -389,20 +530,22 @@ pub fn deploy(c: &HomelabSettings, ssh: &Ssh, t: &TaskCtx) -> Result<Resolved> {
         script = script.file("$DOCKER_DIR/caddy/Caddyfile", &cf, "644");
     }
     if c.gitea {
-        script = script.file("$DOCKER_DIR/gitea/.db_pass", &gitea_pass, "600");
+        script = script
+            .file("$DOCKER_DIR/gitea/.db_pass", &gitea.db_pass, "600")
+            .file("$DOCKER_DIR/gitea/.secret_key", &gitea.secret_key, "600");
     }
-    ssh.run(&script.body(DEPLOY_POST).build(), true, Some(t))?;
+    ssh.run(&script.body(&deploy_post()).build(), true, Some(t))?;
 
     t.log("──────── Dostęp do usług ────────");
     if c.caddy {
         if c.pihole { t.log("Pi-hole:      https://pihole.home/admin"); }
         if c.vaultwarden { t.log("Vaultwarden:  https://vault.home"); }
-        if c.gitea { t.log(format!("Gitea:        https://git.home (SSH: port {})", c.gitea_ssh_port)); }
+        if c.gitea { t.log(format!("Gitea:        https://git.home (login: {}, SSH: port {})", c.gitea_admin_user.trim(), c.gitea_ssh_port)); }
         t.log("Zainstaluj certyfikat homelab-root-ca.crt na swoich urządzeniach (zakładka HomeLab → Pobierz certyfikat CA).");
     } else {
         if c.pihole { t.log(format!("Pi-hole:      http://{}:{}/admin", r.rpi_ip, c.pihole_port)); }
         if c.vaultwarden { t.log(format!("Vaultwarden:  http://{}:{}", r.rpi_ip, c.vw_port)); }
-        if c.gitea { t.log(format!("Gitea:        http://{}:{}", r.rpi_ip, c.gitea_port)); }
+        if c.gitea { t.log(format!("Gitea:        http://{}:{} (login: {})", r.rpi_ip, c.gitea_port, c.gitea_admin_user.trim())); }
     }
     if c.samba { t.log(format!("Samba:        smb://{}/{}  (Windows: \\\\{}\\{})", r.rpi_ip, c.samba_share, r.rpi_ip, c.samba_share)); }
     if c.tailscale {
@@ -449,7 +592,7 @@ mod tests {
             ..Default::default()
         };
         validate(&c).unwrap();
-        let y = build_compose(&c, &resolved(), "dbpass").unwrap();
+        let y = build_compose(&c, &resolved(), &GiteaSecrets { db_pass: "dbpass".into(), secret_key: "k3y".into() }).unwrap();
         let v: serde_yaml::Value = serde_yaml::from_str(&y).unwrap();
         assert_eq!(v["services"]["pihole"]["environment"]["FTLCONF_webserver_api_password"].as_str(), Some("p'a$$s\"s"));
         assert_eq!(v["services"]["samba"]["command"][1].as_str(), Some("tomasz;x$$y"));
@@ -473,9 +616,147 @@ mod tests {
             ..Default::default()
         };
         validate(&c).unwrap();
-        let y = build_compose(&c, &resolved(), "").unwrap();
+        let y = build_compose(&c, &resolved(), &GiteaSecrets::default()).unwrap();
         let v: serde_yaml::Value = serde_yaml::from_str(&y).unwrap();
         assert_eq!(v["services"]["tailscale"]["environment"]["TS_AUTHKEY"].as_str(), Some("tskey-auth-abc123"));
+    }
+
+    /// remap_chown nie może ruszać plików, które już należą do zakresu dockremap.
+    #[test]
+    fn remap_chown_only_touches_files_outside_range() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("parry-remap-{}", std::process::id()));
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("f"), "x").unwrap();
+        let log = dir.join("chown.log");
+        let fake = dir.join("bin");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::write(fake.join("chown"), "#!/bin/bash\necho \"$*\" >> \"$FAKE_LOG\"\n").unwrap();
+        std::fs::set_permissions(fake.join("chown"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = DEPLOY_PRE.find("remap_chown() {").unwrap();
+        let end = start + DEPLOY_PRE[start..].find("\n}\n").unwrap() + 3;
+        let func = &DEPLOY_PRE[start..end];
+        let my_uid = unsafe { libc::getuid() };
+        let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap_or_default());
+        let run = |remap_uid: u32| {
+            let _ = std::fs::remove_file(&log);
+            let script = format!("set -euo pipefail\nREMAP_UID={remap_uid}; REMAP_GID={remap_uid}\n{func}remap_chown '{}'\n", data.display());
+            let ok = std::process::Command::new("bash").args(["-c", &script]).env("PATH", &path).env("FAKE_LOG", &log).status().unwrap().success();
+            assert!(ok);
+            std::fs::read_to_string(&log).unwrap_or_default()
+        };
+        // pliki należące do zakresu [REMAP_UID, REMAP_UID+65535] – bez zmian
+        assert!(run(my_uid.saturating_sub(10)).is_empty());
+        // pliki spoza zakresu – zmiana właściciela
+        assert!(run(my_uid + 1).contains("/data/f"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn gitea_cfg() -> HomelabSettings {
+        HomelabSettings {
+            pihole_password: "x".into(),
+            samba_password: "y".into(),
+            gitea: true,
+            gitea_admin_user: "tomasz".into(),
+            gitea_admin_email: "tomasz@rpi.home".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gitea_skips_web_installer() {
+        let c = gitea_cfg();
+        validate(&c).unwrap();
+        let y = build_compose(&c, &resolved(), &GiteaSecrets { db_pass: "db".into(), secret_key: "k3y".into() }).unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&y).unwrap();
+        let env = &v["services"]["gitea"]["environment"];
+        assert_eq!(env["GITEA__security__INSTALL_LOCK"].as_str(), Some("true"));
+        assert_eq!(env["GITEA__security__SECRET_KEY"].as_str(), Some("k3y"));
+        assert_eq!(env["GITEA__service__DISABLE_REGISTRATION"].as_str(), Some("true"));
+    }
+
+    #[test]
+    fn gitea_admin_validation() {
+        let mut c = gitea_cfg();
+        c.gitea_admin_user = "admin".into();
+        assert!(validate(&c).is_err(), "admin jest zarezerwowany w Gitea");
+        let mut c = gitea_cfg();
+        c.gitea_admin_email = "zly-email".into();
+        assert!(validate(&c).is_err());
+        let mut c = gitea_cfg();
+        c.gitea_admin_password = "krotkie".into();
+        assert!(validate(&c).is_err());
+        c.gitea_admin_password = "dlugie-haslo".into();
+        validate(&c).unwrap();
+    }
+
+    #[test]
+    fn gitea_secrets_parse_and_reject_unsafe() {
+        let g = parse_gitea_secrets("db=abc123\nkey=XyZ09\n");
+        assert_eq!((g.db_pass.as_str(), g.secret_key.as_str()), ("abc123", "XyZ09"));
+        let g = parse_gitea_secrets("db=\nkey=a b$c\n");
+        assert!(g.db_pass.is_empty() && g.secret_key.is_empty());
+    }
+
+    #[test]
+    fn deploy_post_contains_admin_step_and_parses() {
+        let post = deploy_post();
+        assert!(post.contains("gitea admin user create") && !post.contains("\nGITEA_ADMIN\n"));
+        let script = RemoteScript::new().body(&post).build();
+        let st = std::process::Command::new("bash").args(["-n", "-c", &script]).status().unwrap();
+        assert!(st.success());
+    }
+
+    /// Uruchomienie skryptu konta administratora na atrapie `docker`.
+    fn run_admin_script(user: &str, pass: &str) -> (bool, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("parry-gitea-{}-{user}-{}", std::process::id(), pass.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls.log");
+        let fake = dir.join("docker");
+        std::fs::write(
+            &fake,
+            "#!/bin/bash\necho \"$*\" >> \"$FAKE_LOG\"\ncase \"$*\" in\n  *'admin user list'*) printf 'ID   Username   Email   IsActive   IsAdmin\\n1    Tomasz     t@x     true       true\\n' ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = RemoteScript::new()
+            .env("GITEA_ADMIN_USER", user)
+            .env("GITEA_ADMIN_EMAIL", "a@rpi.home")
+            .env("GITEA_ADMIN_PASS", pass)
+            .body("msg() { echo \"$*\"; }\nok() { echo \"$*\"; }\nwarn() { echo \"$*\" >&2; }\n")
+            .body(GITEA_ADMIN_SCRIPT)
+            .build();
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        let st = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env("PATH", path)
+            .env("FAKE_LOG", &log)
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        (st.status.success(), calls)
+    }
+
+    #[test]
+    fn gitea_admin_script_branches() {
+        // istniejące konto (wielkość liter bez znaczenia), bez hasła → nic nie zmienia
+        let (ok, calls) = run_admin_script("tomasz", "");
+        assert!(ok);
+        assert!(!calls.contains("create") && !calls.contains("change-password"));
+        // istniejące konto + hasło → zmiana hasła
+        let (ok, calls) = run_admin_script("tomasz", "tajne-haslo-123");
+        assert!(ok && calls.contains("change-password"));
+        assert!(!calls.contains("tajne-haslo-123"), "hasło nie może być w argumentach docker");
+        // nowe konto + hasło → utworzenie
+        let (ok, calls) = run_admin_script("nowy", "tajne-haslo-123");
+        assert!(ok && calls.contains("admin user create") && calls.contains("nowy"));
+        assert!(!calls.contains("tajne-haslo-123"));
+        // nowe konto bez hasła → błąd z instrukcją
+        let (ok, _) = run_admin_script("nowy", "");
+        assert!(!ok);
     }
 
     #[test]

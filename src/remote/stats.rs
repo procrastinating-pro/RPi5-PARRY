@@ -28,6 +28,14 @@ pub struct Stats {
     pub containers_running: u32,
     pub containers_total: u32,
     pub backup_last: String,
+    /// Liczniki do wykresów (przyrost między odczytami = przepustowość).
+    pub net_if: String,
+    pub net_rx: Option<u64>,
+    pub net_tx: Option<u64>,
+    pub disk_rd: Option<u64>,
+    pub disk_wr: Option<u64>,
+    /// Chwila odczytu (lokalnie) – pozwala odróżnić nowe próbki od starych.
+    pub at: Option<std::time::Instant>,
 }
 
 const SCRIPT: &str = r#"
@@ -59,6 +67,15 @@ if command -v docker >/dev/null 2>&1; then
     echo "c_all=$($D ps -aq | wc -l)"
   fi
 fi
+IF=$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)
+if [ -n "$IF" ] && [ -r "/sys/class/net/$IF/statistics/rx_bytes" ]; then
+  echo "net_if=$IF"
+  echo "net_rx=$(cat "/sys/class/net/$IF/statistics/rx_bytes")"
+  echo "net_tx=$(cat "/sys/class/net/$IF/statistics/tx_bytes")"
+fi
+RD=$(lsblk -no PKNAME "$(findmnt -no SOURCE / 2>/dev/null)" 2>/dev/null | head -n1)
+# sektory (512 B) jako surowy tekst – mawk wypisałby duże liczby w notacji wykładniczej
+if [ -n "$RD" ]; then awk -v d="$RD" '$3==d{print "disk_rd_sect="$6; print "disk_wr_sect="$10; exit}' /proc/diskstats; fi
 echo "backup_last=$(grep -h 'KONIEC BACKUPU\|BACKUP PRZERWANY\|POMINIĘTO' /var/log/homelab-backup.log 2>/dev/null | tail -n1)"
 "#;
 
@@ -66,6 +83,7 @@ pub fn fetch(ssh: &Ssh) -> Result<Stats> {
     let out = ssh.run(SCRIPT, false, None)?;
     let kv: HashMap<&str, &str> = out.lines().filter_map(|l| l.split_once('=')).collect();
     let num = |k: &str| kv.get(k).and_then(|v| v.trim().parse::<f64>().ok());
+    let int = |k: &str| kv.get(k).and_then(|v| v.trim().parse::<u64>().ok());
     let s = |k: &str| kv.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
     Ok(Stats {
         hostname: s("hostname"),
@@ -89,6 +107,12 @@ pub fn fetch(ssh: &Ssh) -> Result<Stats> {
         containers_running: num("c_run").unwrap_or(0.0) as u32,
         containers_total: num("c_all").unwrap_or(0.0) as u32,
         backup_last: s("backup_last"),
+        net_if: s("net_if"),
+        net_rx: int("net_rx"),
+        net_tx: int("net_tx"),
+        disk_rd: int("disk_rd_sect").map(|v| v * 512),
+        disk_wr: int("disk_wr_sect").map(|v| v * 512),
+        at: Some(std::time::Instant::now()),
     })
 }
 

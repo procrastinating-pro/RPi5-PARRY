@@ -3,7 +3,8 @@
 use eframe::egui::{self, RichText};
 use std::time::{Duration, Instant};
 
-use super::{widgets as w, App};
+use super::charts::{self, Chart, History, Scale, Series};
+use super::{theme, widgets as w, App};
 use crate::remote::stats::{self, Stats};
 use crate::stack::system;
 use crate::task::{Fetch, FetchState};
@@ -13,11 +14,12 @@ pub struct ManageState {
     stats: Fetch<Stats>,
     last_poll: Option<Instant>,
     live: bool,
+    hist: History,
 }
 
 impl Default for ManageState {
     fn default() -> Self {
-        Self { stats: Fetch::default(), last_poll: None, live: true }
+        Self { stats: Fetch::default(), last_poll: None, live: true, hist: History::default() }
     }
 }
 
@@ -69,6 +71,7 @@ pub fn dashboard(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let mut shown = false;
+    let hist = &mut st.hist;
     st.stats.with(|s| match s {
         FetchState::Idle => {
             ui.label("Brak danych – sprawdź zakładkę Połączenie.");
@@ -81,7 +84,10 @@ pub fn dashboard(app: &mut App, ui: &mut egui::Ui) {
         }
         FetchState::Ready(s) => {
             shown = true;
+            hist.push(s);
             stats_view(ui, s);
+            ui.add_space(10.0);
+            telemetry(ui, hist, &s.net_if);
         }
     });
     let _ = shown;
@@ -145,6 +151,78 @@ fn stats_view(ui: &mut egui::Ui, s: &Stats) {
         };
         if !s.backup_last.is_empty() {
             ui.label(format!("Ostatni backup: {}", s.backup_last));
+        }
+    });
+}
+
+/// Neonowe wykresy historii: CPU/RAM, temperatury, sieć, dysk.
+fn telemetry(ui: &mut egui::Ui, h: &History, net_if: &str) {
+    let pct = |v: f32| format!("{v:.0}%");
+    let deg = |v: f32| format!("{v:.0}°C");
+    let bps = |v: f32| format!("{}/s", human_bytes(v.max(0.0) as u64));
+    let net_title = if net_if.is_empty() { "Sieć".to_string() } else { format!("Sieć · {net_if}") };
+    let height = 170.0;
+    w::section(ui, "Telemetria", |ui| {
+        w::hint(ui, &format!("Ostatnie {} minut · najedź kursorem na wykres, aby zobaczyć wartości.", charts::CAP * 3 / 60));
+        ui.add_space(4.0);
+        ui.columns(2, |cols| {
+            charts::show(&mut cols[0], &Chart {
+                title: "Procesor i pamięć",
+                series: vec![
+                    Series { name: "CPU", color: theme::CYAN, values: h.series(|s| s.cpu) },
+                    Series { name: "RAM", color: theme::MAGENTA, values: h.series(|s| s.ram) },
+                ],
+                scale: Scale::Fixed(0.0, 100.0),
+                fmt: &pct,
+                thresholds: vec![],
+                total: h.total,
+            }, height);
+            charts::show(&mut cols[1], &Chart {
+                title: "Temperatury",
+                series: vec![
+                    Series { name: "CPU", color: theme::YELLOW, values: h.series(|s| s.cpu_temp) },
+                    Series { name: "NVMe", color: theme::MAGENTA, values: h.series(|s| s.nvme_temp) },
+                ],
+                scale: Scale::Fixed(20.0, 100.0),
+                fmt: &deg,
+                thresholds: vec![(80.0, theme::RED, "LIMIT 80°C")],
+                total: h.total,
+            }, height);
+            cols[0].add_space(10.0);
+            cols[1].add_space(10.0);
+            charts::show(&mut cols[0], &Chart {
+                title: &net_title,
+                series: vec![
+                    Series { name: "POBIERANIE", color: theme::GREEN, values: h.series(|s| s.rx) },
+                    Series { name: "WYSYŁANIE", color: theme::MAGENTA, values: h.series(|s| s.tx) },
+                ],
+                scale: Scale::AutoBytes { min_max: 10.0 * 1024.0 },
+                fmt: &bps,
+                thresholds: vec![],
+                total: h.total,
+            }, height);
+            charts::show(&mut cols[1], &Chart {
+                title: "Dysk systemowy I/O",
+                series: vec![
+                    Series { name: "ODCZYT", color: theme::CYAN, values: h.series(|s| s.rd) },
+                    Series { name: "ZAPIS", color: theme::YELLOW, values: h.series(|s| s.wr) },
+                ],
+                scale: Scale::AutoBytes { min_max: 64.0 * 1024.0 },
+                fmt: &bps,
+                thresholds: vec![],
+                total: h.total,
+            }, height);
+        });
+        if h.samples.iter().any(|s| s.fan.is_some()) {
+            ui.add_space(10.0);
+            charts::show(ui, &Chart {
+                title: "Wentylator (PWM)",
+                series: vec![Series { name: "FAN", color: theme::GREEN, values: h.series(|s| s.fan) }],
+                scale: Scale::Fixed(0.0, 100.0),
+                fmt: &pct,
+                thresholds: vec![],
+                total: h.total,
+            }, 110.0);
         }
     });
 }

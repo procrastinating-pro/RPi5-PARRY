@@ -227,7 +227,14 @@ if grep -q '"userns-remap"' /etc/docker/daemon.json 2>/dev/null; then
   REMAP_UID=$(awk -F: '$1=="dockremap"{print $2; exit}' /etc/subuid)
   REMAP_GID=$(awk -F: '$1=="dockremap"{print $2; exit}' /etc/subgid)
 fi
-remap_chown() { if [ -n "$REMAP_UID" ]; then chown -R "$REMAP_UID:$REMAP_GID" "$@"; fi; }
+# Zmienia właściciela tylko plików spoza zakresu dockremap (np. utworzonych przez roota hosta).
+# Pliki należące już do użytkowników w kontenerach (postgres=70, git=1000, pihole…) zostają nietknięte.
+remap_chown() {
+  [ -n "$REMAP_UID" ] || return 0
+  local cnt
+  cnt=$(awk -F: '$1=="dockremap"{print $3; exit}' /etc/subuid 2>/dev/null || true)
+  find "$@" \( -uid -"$REMAP_UID" -o -uid +"$((REMAP_UID + ${cnt:-65536} - 1))" \) -exec chown -h "$REMAP_UID:$REMAP_GID" {} +
+}
 in_scope() { case " $1 " in *" $SCOPE "*) return 0;; *) return 1;; esac; }
 
 if in_scope "1 2 3" && [ -d "$RT/vaultwarden" ]; then
@@ -255,7 +262,21 @@ if in_scope "1 2 4" && [ -d "$RT/gitea" ]; then
   else
     warn "Kontener gitea-db nie działa – pominięto import bazy (uruchom HomeLab i powtórz)"
   fi
-  docker start gitea >/dev/null 2>&1 || true
+  # SECRET_KEY z migawki (szyfruje m.in. sekrety 2FA) – podmiana w docker-compose.yml
+  NEWK=$(cat "$RT/gitea/.secret_key" 2>/dev/null || true)
+  OLDK=$(cat "$DOCKER_DIR/gitea/.secret_key" 2>/dev/null || true)
+  if printf '%s' "$NEWK" | grep -Eq '^[A-Za-z0-9._+=-]+$' && [ "$NEWK" != "$OLDK" ]; then
+    if [ -n "$OLDK" ] && [ -f "$DOCKER_DIR/docker-compose.yml" ] && grep -qF "$OLDK" "$DOCKER_DIR/docker-compose.yml"; then
+      sed -i "s|$OLDK|$NEWK|" "$DOCKER_DIR/docker-compose.yml"
+    fi
+    install -m 600 "$RT/gitea/.secret_key" "$DOCKER_DIR/gitea/.secret_key"
+    msg "Przywrócono klucz SECRET_KEY Gitea"
+  fi
+  if [ -f "$DOCKER_DIR/docker-compose.yml" ]; then
+    (cd "$DOCKER_DIR" && docker compose up -d gitea >/dev/null 2>&1) || docker start gitea >/dev/null 2>&1 || true
+  else
+    docker start gitea >/dev/null 2>&1 || true
+  fi
   ok "Gitea przywrócona"
 fi
 if in_scope "1 2 5"; then

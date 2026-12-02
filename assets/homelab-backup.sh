@@ -56,6 +56,7 @@ if running gitea-db; then
   docker exec gitea-db pg_dump -U gitea gitea > "$TMP_DIR/gitea/gitea_postgres.sql"
   if [ -d "$DOCKER_DIR/gitea/data" ]; then cp -a "$DOCKER_DIR/gitea/data" "$TMP_DIR/gitea/"; fi
   if [ -f "$DOCKER_DIR/gitea/.db_pass" ]; then cp -a "$DOCKER_DIR/gitea/.db_pass" "$TMP_DIR/gitea/"; fi
+  if [ -f "$DOCKER_DIR/gitea/.secret_key" ]; then cp -a "$DOCKER_DIR/gitea/.secret_key" "$TMP_DIR/gitea/"; fi
   log "Gitea: OK"
 fi
 
