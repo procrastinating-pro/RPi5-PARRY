@@ -7,8 +7,10 @@ use std::time::Instant;
 use super::theme::{self, alpha, CYAN, DIM, INPUT, MAGENTA, TEXT};
 use crate::remote::stats::Stats;
 
-/// Liczba próbek w historii (co ~3 s → ok. 6 minut).
-pub const CAP: usize = 120;
+/// Odstęp między odczytami pulpitu (ms).
+pub const POLL_MS: u64 = 500;
+/// Liczba próbek w historii (co ~0,5 s → ok. 6 minut).
+pub const CAP: usize = 720;
 
 #[derive(Clone, Copy, Default)]
 pub struct Sample {
@@ -195,15 +197,15 @@ pub fn show(ui: &mut egui::Ui, c: &Chart, height: f32) {
         p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0, alpha(CYAN, if k == 0 { 60 } else { 18 })));
         p.text(Pos2::new(plot.right() + 6.0, y), Align2::LEFT_CENTER, (c.fmt)(v), mono(9.5), DIM);
     }
-    // pionowe linie co 10 próbek, przesuwane razem z danymi
-    let every = 10u64;
+    // pionowe linie co 30 s, przesuwane razem z danymi
+    let every = 30_000 / POLL_MS;
     let shift = (c.total % every) as f32;
     let mut gx = plot.right() - shift * step_x;
     while gx >= plot.left() {
         p.line_segment([Pos2::new(gx, plot.top()), Pos2::new(gx, plot.bottom())], Stroke::new(1.0, alpha(CYAN, 12)));
         gx -= every as f32 * step_x;
     }
-    let span_min = (CAP as f32 * 3.0 / 60.0).round();
+    let span_min = (CAP as f32 * POLL_MS as f32 / 60_000.0).round();
     p.text(Pos2::new(plot.left(), plot.bottom() + 3.0), Align2::LEFT_TOP, format!("-{span_min:.0} MIN"), mono(9.0), DIM);
     p.text(Pos2::new(plot.right(), plot.bottom() + 3.0), Align2::RIGHT_TOP, "TERAZ", mono(9.0), DIM);
 
@@ -280,7 +282,7 @@ pub fn show(ui: &mut egui::Ui, c: &Chart, height: f32) {
             let i = n - 1 - back;
             let x = to_x(i);
             p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, alpha(TEXT, 120)));
-            let secs = back * 3;
+            let secs = (back as u64 * POLL_MS / 1000) as usize;
             let mut lines = vec![(if secs == 0 { "TERAZ".to_string() } else { format!("-{}:{:02}", secs / 60, secs % 60) }, DIM)];
             for s in &c.series {
                 if let Some(v) = s.values.get(i).copied().flatten() {

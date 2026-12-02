@@ -173,6 +173,13 @@ impl<T: Send + 'static> Fetch<T> {
         });
     }
 
+    /// Ustawia gotowe dane bez pobierania (tryb zrzutów ekranu).
+    pub fn set_ready(&self, v: T) {
+        let mut g = self.st.lock().unwrap();
+        g.state = FetchState::Ready(v);
+        g.refreshing = false;
+    }
+
     pub fn is_loading(&self) -> bool {
         let g = self.st.lock().unwrap();
         g.refreshing || matches!(g.state, FetchState::Loading)

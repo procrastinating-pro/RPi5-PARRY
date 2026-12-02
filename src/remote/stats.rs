@@ -40,7 +40,7 @@ pub struct Stats {
 
 const SCRIPT: &str = r#"
 read -r _ a b c d e f g h _ < /proc/stat; t1=$((a+b+c+d+e+f+g+h)); i1=$((d+e))
-sleep 0.5
+sleep 0.2
 read -r _ a b c d e f g h _ < /proc/stat; t2=$((a+b+c+d+e+f+g+h)); i2=$((d+e))
 dt=$((t2-t1)); [ "$dt" -gt 0 ] || dt=1
 echo "cpu_pct=$(( (1000*(dt-(i2-i1))/dt) ))"

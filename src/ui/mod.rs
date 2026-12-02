@@ -2,6 +2,7 @@
 
 mod backup_tab;
 mod charts;
+mod demo;
 mod imager_tab;
 mod manage;
 mod services;
@@ -77,13 +78,15 @@ pub struct App {
     pub services: services::ServicesState,
     pub backup: backup_tab::BackupState,
     pub tools: tools::ToolsState,
+    demo: Option<demo::Demo>,
 }
 
 pub fn run() -> eframe::Result {
+    let size = if std::env::var_os("RPI5_PARRY_SCREENSHOTS").is_some() { [1280.0, 1040.0] } else { [1180.0, 820.0] };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RPi5-PARRY")
-            .with_inner_size([1180.0, 820.0])
+            .with_inner_size(size)
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
@@ -92,14 +95,19 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            let mut app = App::new();
+            if app.demo.is_some() {
+                demo::setup(&mut app, &cc.egui_ctx);
+            }
+            Ok(Box::new(app))
         }),
     )
 }
 
 impl App {
     fn new() -> Self {
-        let cfg = AppConfig::load();
+        let demo = demo::Demo::from_env();
+        let cfg = if demo.is_some() { demo::config() } else { AppConfig::load() };
         let last_saved = cfg.to_json();
         Self {
             cfg,
@@ -113,10 +121,14 @@ impl App {
             services: Default::default(),
             backup: Default::default(),
             tools: Default::default(),
+            demo,
         }
     }
 
     pub fn ssh(&self) -> anyhow::Result<Ssh> {
+        if self.demo.is_some() {
+            anyhow::bail!("tryb zrzutów ekranu – bez połączenia z Pi");
+        }
         Ssh::from_settings(&self.cfg.conn)
     }
 
@@ -163,6 +175,9 @@ impl App {
     }
 
     fn save_now(&mut self) {
+        if self.demo.is_some() {
+            return;
+        }
         let j = self.cfg.to_json();
         if j != self.last_saved && AppConfig::save_json(&j).is_ok() {
             self.last_saved = j;
@@ -349,7 +364,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.nav(ui));
         egui::Panel::bottom("log")
             .resizable(true)
-            .default_size(220.0)
+            .default_size(if self.demo.is_some() { 120.0 } else { 220.0 })
             .min_size(90.0)
             .frame(egui::Frame::new().fill(theme::PANEL).stroke(edge).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.log_panel(ui));
@@ -374,6 +389,9 @@ impl eframe::App for App {
         });
         self.confirm_modal(&ctx);
         theme::scanlines(&ctx);
+        if self.demo.is_some() {
+            demo::step(self, &ctx);
+        }
 
         if self.last_save_check.elapsed() > Duration::from_secs(2) {
             self.last_save_check = Instant::now();

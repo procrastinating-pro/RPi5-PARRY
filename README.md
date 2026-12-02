@@ -14,6 +14,18 @@
 
 Aplikacja działa na komputerze z Linuksem i zarządza Raspberry Pi przez SSH. Na Pi nie trzeba niczego uruchamiać ręcznie.
 
+![Pulpit RPi5-PARRY: temperatury, obciążenie i wykresy telemetrii Raspberry Pi 5](docs/screenshots/03-pulpit.png)
+
+## Zrzuty ekranu
+
+| Nagrywanie systemu | HomeLab & NAS |
+|---|---|
+| ![Nagraj system](docs/screenshots/01-nagraj-system.png) | ![HomeLab & NAS](docs/screenshots/05-homelab.png) |
+| **Listy Pi-hole** | **Backup** |
+| ![Listy Pi-hole](docs/screenshots/06-pihole.png) | ![Backup](docs/screenshots/07-backup.png) |
+| **Chłodzenie** | **Deinstalacja** |
+| ![Chłodzenie](docs/screenshots/08-chlodzenie.png) | ![Deinstalacja](docs/screenshots/11-deinstalacja.png) |
+
 ## Szybki start
 
 **Wymagania na komputerze:** Linux, [Rust](https://rustup.rs) (do zbudowania), `ssh`, `openssl`, `lsblk`, `mount` oraz polkit (`pkexec`) do zapisu na nośnik.
@@ -187,6 +199,7 @@ Do złącza PCIe można podłączyć **Radxa Penta SATA HAT**. Aplikacja działa
 | Ścieżka | Opis |
 |---|---|
 | **`src/`** | Kod aplikacji (Rust): `imager/` (nagrywanie), `remote/` (SSH), `stack/` (usługi na Pi), `ui/` (interfejs). |
+| **`docs/screenshots/`** | Zrzuty ekranu interfejsu do README. |
 | **`assets/homelab-backup.sh`** | Skrypt backupu instalowany przez aplikację na Pi. |
 | **`Cargo.toml`**, **`Cargo.lock`** | Definicja projektu i zależności. |
 | **`rpi5_nvme_case.scad`** | Parametryczny model 3D obudowy (OpenSCAD). Tryb wydruku ustawiasz zmienną `render_mode` (`all`, `both`, `bottom`, `top`, `badge`, `feet`, `assembled`). |
@@ -218,6 +231,13 @@ vcgencmd get_throttled                          # 0x0 = brak problemów z zasila
 ```bash
 cargo test     # generatory compose / cloud-init, parsery, składnia skryptów bash
 cargo clippy
+```
+
+Zrzuty ekranu do README tworzy tryb demonstracyjny: przykładowe dane, bez łączenia z Pi i bez zapisu Twojej konfiguracji. Aplikacja sama przechodzi przez zakładki, zapisuje pliki PPM i się zamyka:
+
+```bash
+RPI5_PARRY_SCREENSHOTS=/tmp/shots ./target/release/rpi5-parry
+for f in /tmp/shots/*.ppm; do convert "$f" "docs/screenshots/$(basename "${f%.ppm}").png"; done
 ```
 
 ## Licencja

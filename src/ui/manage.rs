@@ -23,6 +23,56 @@ impl Default for ManageState {
     }
 }
 
+impl ManageState {
+    /// Przykładowe dane pulpitu do zrzutów ekranu (bez łączenia z Pi).
+    pub fn demo_fill(&mut self) {
+        self.live = false;
+        let base = Instant::now();
+        let (mut rx, mut tx, mut rd, mut wr) = (8_400_000_000u64, 1_900_000_000u64, 52_000_000_000u64, 31_000_000_000u64);
+        let mut last = Stats::default();
+        for i in 0..charts::CAP as u64 {
+            let f = i as f32;
+            let wave = (f * 0.03).sin() * 0.5 + 0.5;
+            let burst = if (560..620).contains(&i) { 1.0 } else { 0.0 };
+            rx += (180_000.0 + 2_400_000.0 * burst + 220_000.0 * wave) as u64;
+            tx += (60_000.0 + 400_000.0 * burst * wave) as u64;
+            rd += (40_000.0 + 1_800_000.0 * burst) as u64;
+            wr += (90_000.0 + 300_000.0 * wave) as u64;
+            last = Stats {
+                hostname: "rpi5-homelab".into(),
+                os: "Debian GNU/Linux 13 (trixie)".into(),
+                kernel: "6.12.47+rpt-rpi-2712".into(),
+                uptime_s: 1_296_000 + 4 * 3600 + 17 * 60,
+                cpu_pct: 6.0 + 9.0 * wave + 38.0 * burst,
+                cpu_temp: Some(44.0 + 3.0 * wave + 9.0 * burst),
+                nvme_temp: Some(38.0 + 1.5 * wave + 4.0 * burst),
+                load1: 0.42 + 0.8 * burst,
+                mem_total_kb: 8_245_000,
+                mem_avail_kb: 6_310_000 - (250_000.0 * burst) as u64,
+                root_total: 980_000_000_000,
+                root_used: 61_400_000_000,
+                nas_total: 0,
+                nas_used: 0,
+                fan_rpm: Some(2900 + (600.0 * burst) as u32),
+                fan_pwm: Some(92 + (60.0 * burst) as u32),
+                throttled: "0x0".into(),
+                docker: Some("29.1.2".into()),
+                containers_running: 8,
+                containers_total: 8,
+                backup_last: "2026-12-02 03:04:11 KONIEC BACKUPU (OK)".into(),
+                net_if: "eth0".into(),
+                net_rx: Some(rx),
+                net_tx: Some(tx),
+                disk_rd: Some(rd),
+                disk_wr: Some(wr),
+                at: Some(base + Duration::from_millis(i * charts::POLL_MS)),
+            };
+            self.hist.push(&last);
+        }
+        self.stats.set_ready(last);
+    }
+}
+
 pub fn connection(app: &mut App, ui: &mut egui::Ui) {
     w::title(ui, "Połączenie z Raspberry Pi", "Zarządzanie odbywa się przez SSH z użyciem Twojego klucza (ssh-agent / ~/.ssh).");
     w::section(ui, "Dane połączenia", |ui| {
@@ -54,20 +104,20 @@ pub fn connection(app: &mut App, ui: &mut egui::Ui) {
 }
 
 pub fn dashboard(app: &mut App, ui: &mut egui::Ui) {
-    w::title(ui, "Pulpit", "Stan Raspberry Pi odświeżany co 3 sekundy.");
+    w::title(ui, "Pulpit", "Stan Raspberry Pi odświeżany co 0,5 sekundy.");
     let ctx = ui.ctx().clone();
     let ssh = app.ssh();
     let st = &mut app.manage;
 
     ui.checkbox(&mut st.live, "Odświeżaj na żywo");
-    let due = st.last_poll.is_none_or(|t| t.elapsed() > Duration::from_secs(3));
+    let due = st.last_poll.is_none_or(|t| t.elapsed() >= Duration::from_millis(charts::POLL_MS));
     if st.live && due && !st.stats.is_loading()
         && let Ok(ssh) = ssh {
             st.last_poll = Some(Instant::now());
             st.stats.start(&ctx, move || stats::fetch(&ssh));
         }
     if st.live {
-        ctx.request_repaint_after(Duration::from_secs(1));
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     let mut shown = false;
@@ -163,7 +213,7 @@ fn telemetry(ui: &mut egui::Ui, h: &History, net_if: &str) {
     let net_title = if net_if.is_empty() { "Sieć".to_string() } else { format!("Sieć · {net_if}") };
     let height = 170.0;
     w::section(ui, "Telemetria", |ui| {
-        w::hint(ui, &format!("Ostatnie {} minut · najedź kursorem na wykres, aby zobaczyć wartości.", charts::CAP * 3 / 60));
+        w::hint(ui, &format!("Ostatnie {} minut · najedź kursorem na wykres, aby zobaczyć wartości.", charts::CAP as u64 * charts::POLL_MS / 60_000));
         ui.add_space(4.0);
         ui.columns(2, |cols| {
             charts::show(&mut cols[0], &Chart {
