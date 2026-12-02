@@ -126,26 +126,33 @@ pub struct Status {
     pub log_tail: String,
 }
 
-pub fn status(ssh: &Ssh) -> Result<Status> {
-    let out = ssh.run(
-        &RemoteScript::new()
-            .body(
-                r#"
-if [ -f /etc/homelab-backup.conf ]; then . /etc/homelab-backup.conf; echo "configured=1"; else echo "configured=0"; fi
+/// Odczyt stanu backupu. Każdy krok toleruje brak plików (brak konfiguracji, logu
+/// albo katalogu migawek przed pierwszym backupem) – skrypty działają z `set -euo pipefail`.
+const STATUS: &str = r#"
+CONF="${PARRY_BACKUP_CONF:-/etc/homelab-backup.conf}"
+if [ -f "$CONF" ]; then . "$CONF"; echo "configured=1"; else echo "configured=0"; fi
 echo "mount=${BACKUP_MOUNT:-}"
 echo "backup_dir=${BACKUP_DIR:-}"
 if [ -n "${BACKUP_MOUNT:-}" ] && mountpoint -q "$BACKUP_MOUNT"; then
   echo "mounted=1"
-  echo "usage=$(df -h --output=used,size,pcent "$BACKUP_MOUNT" | tail -n1 | xargs)"
-  ls -1 "$BACKUP_DIR/snapshots" 2>/dev/null | sort -r | sed 's/^/snap=/'
-else echo "mounted=0"; fi
-tail -n 8 /var/log/homelab-backup.log 2>/dev/null | sed 's/^/log=/'
-"#,
-            )
-            .build(),
-        true,
-        None,
-    )?;
+  echo "usage=$(df -h --output=used,size,pcent "$BACKUP_MOUNT" 2>/dev/null | tail -n1 | xargs || true)"
+  if [ -d "${BACKUP_DIR:-}/snapshots" ]; then
+    find "$BACKUP_DIR/snapshots" -mindepth 1 -maxdepth 1 -type d -printf 'snap=%f\n' | sort -r || true
+  fi
+else
+  echo "mounted=0"
+fi
+if [ -f /var/log/homelab-backup.log ]; then
+  tail -n 8 /var/log/homelab-backup.log | sed 's/^/log=/' || true
+fi
+"#;
+
+pub fn status(ssh: &Ssh) -> Result<Status> {
+    let out = ssh.run(&RemoteScript::new().body(STATUS).build(), true, None)?;
+    Ok(parse_status(&out))
+}
+
+fn parse_status(out: &str) -> Status {
     let mut st = Status::default();
     let mut log = Vec::new();
     for l in out.lines() {
@@ -162,7 +169,7 @@ tail -n 8 /var/log/homelab-backup.log 2>/dev/null | sed 's/^/log=/'
         }
     }
     st.log_tail = log.join("\n");
-    Ok(st)
+    st
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -307,6 +314,24 @@ mod tests {
 
     fn bash_n(s: &str) -> bool {
         std::process::Command::new("bash").args(["-n", "-c", s]).status().unwrap().success()
+    }
+
+    /// Regresja: skonfigurowany i zamontowany dysk, ale bez katalogu migawek i bez logu
+    /// (stan przed pierwszym backupem) – wcześniej skrypt kończył się kodem 2.
+    #[test]
+    fn status_before_first_backup() {
+        let dir = std::env::temp_dir().join(format!("parry-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("backup.conf");
+        std::fs::write(&conf, format!("BACKUP_MOUNT=\"/\"\nBACKUP_DIR=\"{}/brak\"\n", dir.display())).unwrap();
+        let script = RemoteScript::new().env("PARRY_BACKUP_CONF", conf.display()).body(STATUS).build();
+        let out = std::process::Command::new("bash").args(["-c", &script]).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "kod {:?}, stderr: {}", out.status.code(), String::from_utf8_lossy(&out.stderr));
+        let st = parse_status(&String::from_utf8_lossy(&out.stdout));
+        assert!(st.configured);
+        assert!(st.mounted);
+        assert!(st.snapshots.is_empty());
     }
 
     #[test]

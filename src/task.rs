@@ -125,26 +125,38 @@ pub enum FetchState<T> {
 }
 
 pub struct Fetch<T> {
-    st: Arc<Mutex<FetchState<T>>>,
+    st: Arc<Mutex<FetchInner<T>>>,
+}
+
+struct FetchInner<T> {
+    state: FetchState<T>,
+    /// Trwa odświeżanie danych, które są już wyświetlane (stan pozostaje `Ready`).
+    refreshing: bool,
 }
 
 impl<T> Default for Fetch<T> {
     fn default() -> Self {
-        Self { st: Arc::new(Mutex::new(FetchState::Idle)) }
+        Self { st: Arc::new(Mutex::new(FetchInner { state: FetchState::Idle, refreshing: false })) }
     }
 }
 
 impl<T: Send + 'static> Fetch<T> {
+    /// Pobiera dane w tle. Jeśli są już dane, pozostają widoczne do czasu nadejścia nowych
+    /// (brak migania przy cyklicznym odświeżaniu).
     pub fn start<F>(&self, ctx: &egui::Context, f: F)
     where
         F: FnOnce() -> anyhow::Result<T> + Send + 'static,
     {
         {
             let mut g = self.st.lock().unwrap();
-            if matches!(*g, FetchState::Loading) {
+            if g.refreshing || matches!(g.state, FetchState::Loading) {
                 return;
             }
-            *g = FetchState::Loading;
+            if matches!(g.state, FetchState::Ready(_)) {
+                g.refreshing = true;
+            } else {
+                g.state = FetchState::Loading;
+            }
         }
         let st = self.st.clone();
         let ctx = ctx.clone();
@@ -153,24 +165,65 @@ impl<T: Send + 'static> Fetch<T> {
                 Ok(v) => FetchState::Ready(v),
                 Err(e) => FetchState::Failed(format!("{e:#}")),
             };
-            *st.lock().unwrap() = r;
+            let mut g = st.lock().unwrap();
+            g.state = r;
+            g.refreshing = false;
+            drop(g);
             ctx.request_repaint();
         });
     }
 
     pub fn is_loading(&self) -> bool {
-        matches!(*self.st.lock().unwrap(), FetchState::Loading)
+        let g = self.st.lock().unwrap();
+        g.refreshing || matches!(g.state, FetchState::Loading)
     }
 
     pub fn is_idle(&self) -> bool {
-        matches!(*self.st.lock().unwrap(), FetchState::Idle)
+        matches!(self.st.lock().unwrap().state, FetchState::Idle)
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&FetchState<T>) -> R) -> R {
-        f(&self.st.lock().unwrap())
+        f(&self.st.lock().unwrap().state)
     }
 
+    /// Czyści dane – następne pobranie pokaże wskaźnik ładowania.
     pub fn reset(&self) {
-        *self.st.lock().unwrap() = FetchState::Idle;
+        let mut g = self.st.lock().unwrap();
+        g.state = FetchState::Idle;
+        g.refreshing = false;
+    }
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+
+    fn wait(f: &Fetch<u32>) {
+        for _ in 0..200 {
+            if !f.is_loading() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("pobieranie nie zakończyło się");
+    }
+
+    #[test]
+    fn refresh_keeps_previous_data_visible() {
+        let ctx = egui::Context::default();
+        let f: Fetch<u32> = Fetch::default();
+        f.start(&ctx, || Ok(1));
+        wait(&f);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        f.start(&ctx, move || {
+            rx.recv().ok();
+            Ok(2)
+        });
+        // w trakcie odświeżania nadal widać poprzednią wartość, nie „Loading”
+        assert!(f.is_loading());
+        assert!(f.with(|s| matches!(s, FetchState::Ready(1))));
+        tx.send(()).unwrap();
+        wait(&f);
+        assert!(f.with(|s| matches!(s, FetchState::Ready(2))));
     }
 }

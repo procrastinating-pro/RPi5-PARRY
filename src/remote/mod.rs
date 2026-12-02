@@ -104,7 +104,11 @@ impl Ssh {
             if joined.contains("Permission denied") {
                 bail!("odmowa dostępu SSH – sprawdź użytkownika i klucz (logowanie odbywa się wyłącznie kluczem)");
             }
-            bail!("polecenie zdalne zakończyło się kodem {:?}: {}", status.code(), joined);
+            let code = status.code().map_or_else(|| "przerwane sygnałem".to_string(), |c| format!("kod {c}"));
+            if joined.trim().is_empty() {
+                bail!("polecenie zdalne zakończyło się błędem ({code}) bez komunikatu");
+            }
+            bail!("polecenie zdalne zakończyło się błędem ({code}): {joined}");
         }
         Ok(stdout_all)
     }

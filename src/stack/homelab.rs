@@ -57,7 +57,7 @@ pub fn validate(c: &HomelabSettings) -> Result<()> {
             bail!("Hasło Samby nie może zawierać znaku ';' (ograniczenie obrazu dperson/samba)");
         }
     }
-    if c.tailscale && !c.ts_authkey.starts_with("tskey-") {
+    if c.tailscale && !c.ts_authkey.trim().starts_with("tskey-") {
         bail!("Klucz Tailscale powinien zaczynać się od 'tskey-'");
     }
     for p in [c.pihole_port, c.vw_port, c.gitea_port, c.gitea_ssh_port] {
@@ -113,7 +113,7 @@ pub fn build_compose(c: &HomelabSettings, r: &Resolved, gitea_db_pass: &str) -> 
         let mut s = Service::new("tailscale", "tailscale/tailscale:latest")
             .host_userns()
             .env("TZ", tz)
-            .env("TS_AUTHKEY", &c.ts_authkey)
+            .env("TS_AUTHKEY", c.ts_authkey.trim())
             .env("TS_STATE_DIR", "/var/lib/tailscale")
             .env("TS_USERSPACE", "true")
             .env("TS_ROUTES", &r.ts_routes)
@@ -461,6 +461,21 @@ mod tests {
         assert_eq!(v["networks"]["homelab-net"]["ipam"]["config"][0]["subnet"].as_str(), Some(SUBNET));
         let cf = build_caddyfile(&c).unwrap();
         assert!(cf.contains("vault.home {") && cf.contains("reverse_proxy gitea:3000"));
+    }
+
+    #[test]
+    fn pasted_tailscale_key_is_trimmed() {
+        let c = HomelabSettings {
+            pihole_password: "x".into(),
+            samba_password: "y".into(),
+            tailscale: true,
+            ts_authkey: "  tskey-auth-abc123\n".into(),
+            ..Default::default()
+        };
+        validate(&c).unwrap();
+        let y = build_compose(&c, &resolved(), "").unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&y).unwrap();
+        assert_eq!(v["services"]["tailscale"]["environment"]["TS_AUTHKEY"].as_str(), Some("tskey-auth-abc123"));
     }
 
     #[test]
