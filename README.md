@@ -12,7 +12,7 @@
   - zarządzanie kontenerami i deinstalacja
   - skaner sieci [NETRUNNER async-scanner](https://github.com/procrastinating-pro/netrunner-async-scanner) (TUI) instalowany na Pi i uruchamiany w terminalu przez SSH
 
-Aplikacja działa na komputerze z Linuksem i zarządza Raspberry Pi przez SSH. Na Pi nie trzeba niczego uruchamiać ręcznie.
+Aplikacja działa na komputerze z Linuksem i zarządza Raspberry Pi przez SSH. Na Pi nie trzeba niczego uruchamiać ręcznie. Oprócz okna ma też **interfejs tekstowy (TUI)** z tymi samymi funkcjami: działa w zwykłym terminalu, przez SSH i w **WSL na Windowsie** (zobacz [Interfejs tekstowy (TUI) i Windows/WSL](#interfejs-tekstowy-tui-i-windowswsl)).
 
 ![Pulpit RPi5-PARRY: temperatury, obciążenie i wykresy telemetrii Raspberry Pi 5](docs/screenshots/03-pulpit.png)
 
@@ -44,11 +44,59 @@ Dodatkowe polecenia w terminalu:
 ./target/release/rpi5-parry --list-disks          # wykryte dyski (systemowe są zablokowane)
 ```
 
+Bez ekranu graficznego (brak `DISPLAY`/`WAYLAND_DISPLAY`) program sam uruchamia interfejs tekstowy. Wymusisz go flagą `--tui`, a okno flagą `--gui`.
+
 Klucz SSH jest wymagany, bo zarządzanie odbywa się wyłącznie kluczem. Jeśli go nie masz, wygeneruj go przed pierwszym nagraniem:
 
 ```bash
 ssh-keygen -t ed25519
 ```
+
+## Interfejs tekstowy (TUI) i Windows/WSL
+
+```bash
+./target/release/rpi5-parry --tui
+```
+
+TUI ma te same zakładki i akcje co okno i korzysta z tego samego pliku ustawień (`~/.config/rpi5-parry/config.json`). Obsługujesz go wyłącznie klawiaturą:
+
+| Klawisz | Działanie |
+|---|---|
+| `Tab` | przełączanie między menu a treścią zakładki |
+| `↑` `↓` (`j` `k`) | wybór zakładki lub elementu; w menu `1`–`9`, `0` skacze do zakładki |
+| `Enter` / `Spacja` | edycja pola, zaznaczenie, wykonanie przycisku, menu wyboru (np. akcje kontenera) |
+| `Esc` / `←` | powrót do menu, zamknięcie okienka |
+| `PgUp` `PgDn` `End` | przewijanie logu zadania; `L` pokazuje log na całym ekranie |
+| `S` | zapis logu do `~/.cache/rpi5-parry/ostatnie-zadanie.log` |
+| `?` | pomoc; `Q` lub `Ctrl+C` zamyka program |
+
+Różnice względem okna:
+
+- **Skaner sieci** otwiera się w tym samym terminalu (`ssh -t`). Po wyjściu ze skanera klawiszem `q` wracasz do TUI.
+- **Nagrywanie obrazu** prosi o hasło `sudo` w terminalu, a nie w oknie polkit. Przez cały czas trwania zadania hasło jest odświeżane, więc długie pobieranie obrazu go nie unieważni.
+
+### Awaryjnie: tylko Windows
+
+Gdy pod ręką jest tylko komputer z Windowsem, Pi obsłużysz z WSL (Windows 10 2004+ lub Windows 11).
+
+1. W PowerShellu jako administrator: `wsl --install -d Ubuntu`, potem restart i założenie użytkownika w Ubuntu.
+2. W Ubuntu (WSL):
+
+   ```bash
+   sudo apt update && sudo apt install -y build-essential git openssh-client openssl util-linux
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # instalacja Rusta
+   source ~/.cargo/env
+   git clone https://github.com/procrastinating-pro/RPi5-PARRY.git && cd RPi5-PARRY
+   cargo build --release --no-default-features    # sam TUI: szybciej, bez bibliotek okienkowych
+   ./target/release/rpi5-parry
+   ```
+
+3. **Klucz SSH.** Jeśli masz kopię starego klucza (np. z pendrive’a albo menedżera haseł), skopiuj ją do `~/.ssh/` w WSL i ustaw uprawnienia: `chmod 600 ~/.ssh/id_ed25519`. Klucz z Windowsa znajdziesz w `/mnt/c/Users/<użytkownik>/.ssh/`. Jeśli kopii nie masz, wygeneruj nowy klucz (`ssh-keygen -t ed25519`) i dopisz `~/.ssh/id_ed25519.pub` do `~/.ssh/authorized_keys` na Pi. Możesz to zrobić hasłem, jeśli przy nagrywaniu zostawiono logowanie hasłem: `ssh-copy-id <użytkownik>@<IP-Pi>`. Inna droga: włóż kartę lub dysk Pi do czytnika i dopisz klucz ręcznie.
+4. W zakładce **Połączenie** wpisz adres Pi i kliknij **Testuj połączenie**. WSL korzysta z sieci Windowsa, więc Pi w LAN jest osiągalne bez dodatkowej konfiguracji.
+
+**Nagrywanie karty z WSL** wymaga przekazania czytnika USB do Linuksa przez [usbipd-win](https://github.com/dorssel/usbipd-win). W PowerShellu jako administrator: `winget install usbipd`, potem `usbipd list` i `usbipd bind --busid <ID>`, na końcu `usbipd attach --wsl --busid <ID>`. Następnie w zakładce **Nagraj system** wybierz **Odśwież**. Wbudowane czytniki kart w laptopach (PCIe/SDIO) zwykle nie dadzą się przekazać. Wtedy nagraj kartę oficjalnym Raspberry Pi Imagerem dla Windows, a resztę zrób z WSL.
+
+Na Windows 11 z WSLg działa też okno graficzne: zbuduj program bez `--no-default-features` i uruchom go z `--gui`.
 
 ## Krok po kroku
 
@@ -198,7 +246,7 @@ Do złącza PCIe można podłączyć **Radxa Penta SATA HAT**. Aplikacja działa
 
 | Ścieżka | Opis |
 |---|---|
-| **`src/`** | Kod aplikacji (Rust): `imager/` (nagrywanie), `remote/` (SSH), `stack/` (usługi na Pi), `ui/` (interfejs). |
+| **`src/`** | Kod aplikacji (Rust): `imager/` (nagrywanie), `remote/` (SSH), `stack/` (usługi na Pi), `ui/` (okno, egui), `tui/` (interfejs tekstowy, ratatui). |
 | **`docs/screenshots/`** | Zrzuty ekranu interfejsu do README. |
 | **`assets/homelab-backup.sh`** | Skrypt backupu instalowany przez aplikację na Pi. |
 | **`Cargo.toml`**, **`Cargo.lock`** | Definicja projektu i zależności. |
@@ -229,8 +277,9 @@ vcgencmd get_throttled                          # 0x0 = brak problemów z zasila
 ## Rozwój
 
 ```bash
-cargo test     # generatory compose / cloud-init, parsery, składnia skryptów bash
+cargo test     # generatory compose / cloud-init, parsery, składnia skryptów bash, renderowanie TUI
 cargo clippy
+cargo build --no-default-features   # wariant bez okna (sam TUI)
 ```
 
 Zrzuty ekranu do README tworzy tryb demonstracyjny: przykładowe dane, bez łączenia z Pi i bez zapisu Twojej konfiguracji. Aplikacja sama przechodzi przez zakładki, zapisuje pliki PPM i się zamyka:

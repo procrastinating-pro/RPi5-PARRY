@@ -1,7 +1,47 @@
 //! Zadania w tle (pobieranie, zapis obrazu, operacje SSH) z logiem i paskiem postępu.
 
 use std::sync::{Arc, Mutex};
-use eframe::egui;
+
+/// Powiadomienie interfejsu, że trzeba odświeżyć widok (GUI: `request_repaint`, TUI: kanał).
+#[derive(Clone)]
+pub struct Notify(Arc<dyn Fn() + Send + Sync>);
+
+impl Notify {
+    pub fn new(f: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+    pub fn none() -> Self {
+        Self::new(|| {})
+    }
+    fn ping(&self) {
+        (self.0)()
+    }
+}
+
+/// Wszystko, z czego da się zrobić [`Notify`] – w GUI po prostu `&egui::Context`.
+pub trait IntoNotify {
+    fn into_notify(self) -> Notify;
+}
+
+impl IntoNotify for Notify {
+    fn into_notify(self) -> Notify {
+        self
+    }
+}
+
+impl IntoNotify for &Notify {
+    fn into_notify(self) -> Notify {
+        self.clone()
+    }
+}
+
+#[cfg(feature = "gui")]
+impl IntoNotify for &eframe::egui::Context {
+    fn into_notify(self) -> Notify {
+        let c = self.clone();
+        Notify::new(move || c.request_repaint())
+    }
+}
 
 const MAX_LINES: usize = 5000;
 
@@ -16,7 +56,7 @@ pub enum TaskState {
 pub struct TaskCtx {
     lines: Arc<Mutex<Vec<String>>>,
     progress: Arc<Mutex<Option<(f32, String)>>>,
-    ctx: egui::Context,
+    notify: Notify,
 }
 
 impl TaskCtx {
@@ -31,17 +71,17 @@ impl TaskCtx {
             l.drain(..n);
         }
         drop(l);
-        self.ctx.request_repaint();
+        self.notify.ping();
     }
 
     pub fn progress(&self, frac: f32, label: impl Into<String>) {
         *self.progress.lock().unwrap() = Some((frac.clamp(0.0, 1.0), label.into()));
-        self.ctx.request_repaint();
+        self.notify.ping();
     }
 
     pub fn clear_progress(&self) {
         *self.progress.lock().unwrap() = None;
-        self.ctx.request_repaint();
+        self.notify.ping();
     }
 }
 
@@ -74,7 +114,7 @@ impl TaskRunner {
     }
 
     /// Uruchamia zadanie w osobnym wątku. Zwraca false, jeśli inne zadanie jeszcze trwa.
-    pub fn spawn<F>(&mut self, ctx: &egui::Context, title: &str, f: F) -> bool
+    pub fn spawn<F>(&mut self, notify: impl IntoNotify, title: &str, f: F) -> bool
     where
         F: FnOnce(&TaskCtx) -> anyhow::Result<()> + Send + 'static,
     {
@@ -84,7 +124,7 @@ impl TaskRunner {
         let tctx = TaskCtx {
             lines: Arc::new(Mutex::new(Vec::new())),
             progress: Arc::new(Mutex::new(None)),
-            ctx: ctx.clone(),
+            notify: notify.into_notify(),
         };
         let state = Arc::new(Mutex::new(TaskState::Running));
         let (t2, s2) = (tctx.clone(), state.clone());
@@ -109,7 +149,7 @@ impl TaskRunner {
             };
             t2.clear_progress();
             *s2.lock().unwrap() = final_state;
-            t2.ctx.request_repaint();
+            t2.notify.ping();
         });
         self.current = Some(Task { title: title.to_string(), tctx, state });
         true
@@ -143,7 +183,7 @@ impl<T> Default for Fetch<T> {
 impl<T: Send + 'static> Fetch<T> {
     /// Pobiera dane w tle. Jeśli są już dane, pozostają widoczne do czasu nadejścia nowych
     /// (brak migania przy cyklicznym odświeżaniu).
-    pub fn start<F>(&self, ctx: &egui::Context, f: F)
+    pub fn start<F>(&self, notify: impl IntoNotify, f: F)
     where
         F: FnOnce() -> anyhow::Result<T> + Send + 'static,
     {
@@ -159,7 +199,7 @@ impl<T: Send + 'static> Fetch<T> {
             }
         }
         let st = self.st.clone();
-        let ctx = ctx.clone();
+        let notify = notify.into_notify();
         std::thread::spawn(move || {
             let r = match f() {
                 Ok(v) => FetchState::Ready(v),
@@ -169,11 +209,12 @@ impl<T: Send + 'static> Fetch<T> {
             g.state = r;
             g.refreshing = false;
             drop(g);
-            ctx.request_repaint();
+            notify.ping();
         });
     }
 
     /// Ustawia gotowe dane bez pobierania (tryb zrzutów ekranu).
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn set_ready(&self, v: T) {
         let mut g = self.st.lock().unwrap();
         g.state = FetchState::Ready(v);
@@ -217,7 +258,7 @@ mod fetch_tests {
 
     #[test]
     fn refresh_keeps_previous_data_visible() {
-        let ctx = egui::Context::default();
+        let ctx = Notify::none();
         let f: Fetch<u32> = Fetch::default();
         f.start(&ctx, || Ok(1));
         wait(&f);

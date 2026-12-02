@@ -19,24 +19,51 @@ fn which(cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Uruchamia pomocnika z uprawnieniami roota i przekazuje jego postęp do zadania.
+/// Jak pomocnik dostaje uprawnienia roota.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Elevation {
+    /// Okno polkit (GUI).
+    Pkexec,
+    /// `sudo -n` – hasło zostało już podane w terminalu (`sudo -v`), używane przez TUI.
+    SudoCached,
+}
+
+pub fn is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+pub fn has_command(cmd: &str) -> bool {
+    which(cmd)
+}
+
+/// Uruchamia pomocnika z uprawnieniami roota (polkit) i przekazuje jego postęp do zadania.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn run_write_job(job: &WriteJob, t: &TaskCtx) -> Result<()> {
+    run_write_job_as(job, t, Elevation::Pkexec)
+}
+
+pub fn run_write_job_as(job: &WriteJob, t: &TaskCtx, how: Elevation) -> Result<()> {
     let job_path = crate::util::cache_dir().join(format!("write-job-{}.json", crate::util::random_hex(6)?));
     crate::util::write_private(&job_path, serde_json::to_string(job)?.as_bytes())?;
     let exe = std::env::current_exe().context("nie można ustalić ścieżki programu")?;
 
-    let mut cmd = if unsafe { libc::geteuid() } == 0 {
+    let mut cmd = if is_root() {
         Command::new(&exe)
+    } else if how == Elevation::SudoCached && which("sudo") {
+        t.log("Uprawnienia administratora: sudo");
+        let mut c = Command::new("sudo");
+        c.arg("-n").arg(&exe);
+        c
     } else if which("pkexec") {
+        t.log("Proszę o uprawnienia administratora (okno polkit)…");
         let mut c = Command::new("pkexec");
         c.arg(&exe);
         c
     } else {
         let _ = std::fs::remove_file(&job_path);
-        bail!("brak pkexec (polkit) – uruchom program przez sudo, aby nagrać obraz");
+        bail!("brak pkexec (polkit) i sudo – uruchom program jako root, aby nagrać obraz");
     };
-    cmd.arg("--helper-write").arg(&job_path).stdout(Stdio::piped()).stderr(Stdio::piped());
-    t.log("Proszę o uprawnienia administratora (okno polkit)…");
+    cmd.arg("--helper-write").arg(&job_path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().context("nie można uruchomić pomocnika")?;
 
     let stderr = child.stderr.take().unwrap();
@@ -83,7 +110,8 @@ pub fn run_write_job(job: &WriteJob, t: &TaskCtx) -> Result<()> {
         bail!("{e}");
     }
     if !status.success() || !done {
-        // pkexec zwraca 126/127, gdy użytkownik anuluje uwierzytelnienie.
+        // pkexec zwraca 126/127, gdy użytkownik anuluje uwierzytelnienie; sudo -n bez
+        // zapamiętanego hasła kończy się kodem 1.
         bail!("pomocnik zakończył się bez powodzenia (kod {:?}) – anulowano uwierzytelnienie?", status.code());
     }
     Ok(())
