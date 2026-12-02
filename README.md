@@ -251,16 +251,7 @@ Do złącza PCIe można podłączyć **Radxa Penta SATA HAT**. Aplikacja działa
 | **`assets/homelab-backup.sh`** | Skrypt backupu instalowany przez aplikację na Pi. |
 | **`Cargo.toml`**, **`Cargo.lock`** | Definicja projektu i zależności. |
 | **`rpi5_nvme_case.scad`** | Parametryczny model 3D obudowy (OpenSCAD). Tryb wydruku ustawiasz zmienną `render_mode` (`all`, `both`, `bottom`, `top`, `badge`, `feet`, `assembled`). |
-| **`flipper_rpi_monitor/`** | Podgląd statystyk Pi na **Flipper Zero** przez Bluetooth LE (opis niżej). |
 | **`LICENSE.md`** | Licencja MIT. |
-
-### Flipper Zero: monitor Raspberry Pi
-
-Flipper wyświetla CPU, temperatury CPU i NVMe, RAM, zajętość dysku, obciążenie i czas pracy Pi.
-
-- **`flipper/`:** aplikacja FAP (`rpi_monitor.c`, `application.fam`). Zbuduj ją za pomocą [ufbt](https://github.com/flipperdevices/flipperzero-ufbt) i uruchom na Flipperze.
-- **`rpi/rpi_ble_sender.py`:** nadajnik na Pi (Python 3.10+, `bleak`, `psutil`). Uruchom go z `--scan`, aby znaleźć Flippera, a potem z `--address <MAC>`.
-- **`rpi/install_service.py`:** to skrypt **Bash** (mimo rozszerzenia), który instaluje nadajnik jako usługę systemd: `bash install_service.py <MAC> <ścieżka_do_rpi_ble_sender.py>`. Domyślnie oczekuje środowiska Pythona w `~/rpisender/venv`. Sprawdź tę ścieżkę przed uruchomieniem.
 
 ## Diagnostyka na Pi
 
