@@ -5,6 +5,7 @@ mod imager;
 mod remote;
 mod stack;
 mod task;
+mod terminal;
 mod ui;
 mod util;
 

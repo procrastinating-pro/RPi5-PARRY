@@ -113,6 +113,22 @@ impl Ssh {
         Ok(stdout_all)
     }
 
+    /// Argumenty `ssh -t` dla sesji interaktywnej w terminalu (bez BatchMode – terminal
+    /// może zapytać o hasło klucza; bez współdzielonego połączenia, żeby nie blokować zadań).
+    pub fn interactive_argv(&self, remote_cmd: &str) -> Vec<String> {
+        let mut v: Vec<String> = ["ssh", "-t", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=15"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        v.extend(["-p".to_string(), self.port.to_string()]);
+        if !self.identity.is_empty() {
+            v.extend(["-i".to_string(), self.identity.clone()]);
+        }
+        v.push(format!("{}@{}", self.user, self.host));
+        v.push(remote_cmd.to_string());
+        v
+    }
+
     pub fn forget_host_key(&self) -> Result<String> {
         let target = if self.port == 22 { self.host.clone() } else { format!("[{}]:{}", self.host, self.port) };
         let o = Command::new("ssh-keygen").args(["-R", &target]).output()?;

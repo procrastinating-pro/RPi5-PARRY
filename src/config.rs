@@ -22,6 +22,21 @@ pub struct AppConfig {
     pub backup: BackupSettings,
     pub cooler: CoolerSettings,
     pub docker: DockerSettings,
+    pub scanner: ScannerSettings,
+}
+
+/// Skaner sieci NETRUNNER instalowany na Pi.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct ScannerSettings {
+    /// Commit albo gałąź repozytorium skanera.
+    pub git_ref: String,
+}
+
+impl Default for ScannerSettings {
+    fn default() -> Self {
+        Self { git_ref: crate::stack::scanner::PINNED.into() }
+    }
 }
 
 impl AppConfig {

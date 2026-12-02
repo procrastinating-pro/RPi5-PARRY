@@ -5,13 +5,144 @@ use eframe::egui::{self, RichText};
 use super::{widgets as w, App};
 use crate::config::CoolerMode;
 use crate::stack::containers::{self, Action, Container};
-use crate::stack::{cooler, homelab, uninstall};
+use crate::stack::{cooler, homelab, scanner, uninstall};
 use crate::task::{Fetch, FetchState};
 
 #[derive(Default)]
 pub struct ToolsState {
     containers: Fetch<Vec<Container>>,
     un: uninstall::Options,
+    scan: Fetch<scanner::Status>,
+    scan_delete_reports: bool,
+    scan_launch: Option<Result<String, String>>,
+}
+
+pub fn scanner(app: &mut App, ui: &mut egui::Ui) {
+    w::title(ui, "Skaner sieci NETRUNNER", "Asynchroniczny skaner LAN (TUI) działający na Raspberry Pi – urządzenia, porty, producenci, ostrzeżenia.");
+    let ctx = ui.ctx().clone();
+    let ssh = app.ssh();
+    let busy = app.tasks.busy();
+
+    w::section(ui, "O skanerze", |ui| {
+        ui.label("Raspberry Pi działa 24/7 w Twojej sieci, więc jest dobrym miejscem na skaner: wykrywa urządzenia w LAN, skanuje porty TCP, rozpoznaje producentów (MAC/OUI) i usługi, ostrzega przed ryzykownymi usługami, prowadzi ewidencję i porównuje skany w czasie.");
+        ui.hyperlink_to("Kod źródłowy: netrunner-async-scanner (MIT)", scanner::REPO_WEB);
+        w::warn(ui, "Skanuj wyłącznie sieci, które są Twoje lub na których masz zgodę właściciela.");
+    });
+    ui.add_space(8.0);
+
+    // stan odświeżany po zakończeniu zadania (instalacja/deinstalacja resetują go)
+    if app.tools.scan.is_idle()
+        && !busy
+        && let Some(s) = ssh.as_ref().ok().cloned()
+    {
+        app.tools.scan.start(&ctx, move || scanner::status(&s));
+    }
+    let mut installed = false;
+    w::section(ui, "Stan na Pi", |ui| {
+        app.tools.scan.with(|st| match st {
+            FetchState::Idle | FetchState::Loading => {
+                ui.spinner();
+            }
+            FetchState::Failed(e) => {
+                ui.colored_label(w::ERR, format!("Brak połączenia: {e}"));
+            }
+            FetchState::Ready(s) => {
+                installed = s.installed;
+                w::grid(ui, "scan-status", |ui| {
+                    ui.label("Skaner");
+                    if s.installed {
+                        ui.colored_label(w::OK, "zainstalowany");
+                    } else {
+                        ui.colored_label(w::WARN, "niezainstalowany");
+                    }
+                    ui.end_row();
+                    ui.label("Wersja (commit)");
+                    let short = if s.commit.len() > 12 { &s.commit[..12] } else { s.commit.as_str() };
+                    ui.label(RichText::new(if short.is_empty() { "—" } else { short }).monospace());
+                    ui.end_row();
+                    ui.label("Rust na Pi");
+                    ui.label(if s.rustc.is_empty() { "brak" } else { s.rustc.as_str() });
+                    ui.end_row();
+                    ui.label("Raporty skanów");
+                    ui.label(format!("{}  (~/netrunner/reports)", s.reports));
+                    ui.end_row();
+                });
+            }
+        });
+        if ui.add_enabled(!app.tools.scan.is_loading(), egui::Button::new("Odśwież")).clicked() {
+            app.tools.scan.reset();
+        }
+    });
+    ui.add_space(8.0);
+
+    w::section(ui, "Uruchomienie", |ui| {
+        match &ssh {
+            Ok(s) => {
+                let argv = s.interactive_argv(scanner::REMOTE_LAUNCH);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(installed, w::primary("Otwórz skaner w terminalu")).clicked() {
+                        app.tools.scan_launch = Some(crate::terminal::open(&argv).map_err(|e| format!("{e:#}")));
+                    }
+                    if ui.button("Kopiuj polecenie").clicked() {
+                        ui.ctx().copy_text(crate::terminal::shell_line(&argv));
+                    }
+                });
+                match &app.tools.scan_launch {
+                    Some(Ok(t)) => w::hint(ui, &format!("Otwarto w: {t}. Wyjście ze skanera: klawisz q.")),
+                    Some(Err(e)) => w::warn(ui, e),
+                    None => {}
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new(crate::terminal::shell_line(&argv)).monospace().small().color(super::theme::DIM));
+                if !installed {
+                    w::hint(ui, "Najpierw zainstaluj skaner na Pi (sekcja poniżej).");
+                }
+            }
+            Err(e) => w::warn(ui, &format!("{e:#}")),
+        }
+    });
+    ui.add_space(8.0);
+
+    w::section(ui, "Instalacja / aktualizacja", |ui| {
+        w::grid(ui, "scan-ref", |ui| {
+            w::text_row(ui, "Wersja (commit lub gałąź)", &mut app.cfg.scanner.git_ref);
+        });
+        ui.horizontal(|ui| {
+            if ui.small_button("Przypięta wersja").clicked() {
+                app.cfg.scanner.git_ref = scanner::PINNED.into();
+            }
+            if ui.small_button("Najnowsza (main)").clicked() {
+                app.cfg.scanner.git_ref = "main".into();
+            }
+        });
+        w::hint(ui, "Kompilacja ze źródeł na Pi (Rust instalowany przez rustup dla Twojego użytkownika). Pierwsza instalacja trwa zwykle 5–15 minut.");
+        if app.cfg.scanner.git_ref.trim() != scanner::PINNED {
+            w::warn(ui, "To nie jest przypięty commit – zostanie pobrany i skompilowany bieżący kod z repozytorium (może się zmienić bez ostrzeżenia).");
+        }
+        ui.add_space(4.0);
+        if ui.add_enabled(!busy, w::primary(if installed { "Zaktualizuj na Pi" } else { "Zainstaluj na Pi" })).clicked() {
+            let r = app.cfg.scanner.git_ref.trim().to_string();
+            match scanner::validate_ref(&r) {
+                Ok(()) => {
+                    app.tools.scan.reset();
+                    app.spawn_remote(&ctx, "Instalacja skanera NETRUNNER", move |ssh, t| scanner::install(ssh, &r, t));
+                }
+                Err(e) => app.ask_info("Nieprawidłowa wersja", &format!("{e:#}")),
+            }
+        }
+    });
+    ui.add_space(8.0);
+
+    w::section(ui, "Deinstalacja", |ui| {
+        ui.checkbox(&mut app.tools.scan_delete_reports, "Usuń też raporty i ewidencję urządzeń (~/netrunner)");
+        if ui.add_enabled(!busy && installed, w::danger("Odinstaluj skaner")).clicked() {
+            let del = app.tools.scan_delete_reports;
+            app.ask("Odinstalować skaner?", "Zostanie usunięty program i jego źródła na Pi.", None, move |app, ctx| {
+                app.tools.scan.reset();
+                app.spawn_remote(ctx, "Deinstalacja skanera", move |ssh, t| scanner::uninstall(ssh, del, t));
+            });
+        }
+    });
 }
 
 pub fn cooler(app: &mut App, ui: &mut egui::Ui) {

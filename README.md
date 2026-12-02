@@ -10,6 +10,7 @@
   - szyfrowany backup na dysk USB z przywracaniem
   - chłodzenie Active Cooler
   - zarządzanie kontenerami i deinstalacja
+  - skaner sieci [NETRUNNER async-scanner](https://github.com/procrastinating-pro/netrunner-async-scanner) (TUI) instalowany na Pi i uruchamiany w terminalu przez SSH
 
 Aplikacja działa na komputerze z Linuksem i zarządza Raspberry Pi przez SSH. Na Pi nie trzeba niczego uruchamiać ręcznie.
 
@@ -50,7 +51,8 @@ ssh-keygen -t ed25519
 | 07 | **Backup** | Formatuje dysk USB (ext4 + `/etc/fstab` z `nofail`), ustawia nocny backup i hasło szyfrowania, uruchamia backup ręcznie i przywraca wybraną migawkę. |
 | 08 | **Chłodzenie** | Krzywa Active Cooler pod radiator NVMe, opcjonalny strażnik temperatury NVMe, diagnostyka wentylatora. |
 | 09 | **Kontenery** | Stan wszystkich kontenerów, start / stop / restart, ostatnie 300 linii logów. |
-| 10 | **Deinstalacja** | Usuwa tylko to, co zainstalował program. Pliki NAS są usuwane wyłącznie po wpisaniu `USUN_DANE`. |
+| 10 | **Skaner sieci** | Kompiluje i instaluje na Pi skaner NETRUNNER (urządzenia w LAN, porty, producenci, ostrzeżenia, ewidencja, porównania skanów). **Otwórz skaner w terminalu** uruchamia jego TUI przez `ssh -t`. Domyślnie instalowany jest przypięty commit (zawsze ten sam kod); wpisanie `main` instaluje najnowszą wersję. Raporty zostają na Pi w `~/netrunner/reports`. |
+| 11 | **Deinstalacja** | Usuwa tylko to, co zainstalował program. Pliki NAS są usuwane wyłącznie po wpisaniu `USUN_DANE`. |
 
 ## Po wdrożeniu HomeLab
 

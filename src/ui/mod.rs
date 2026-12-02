@@ -27,6 +27,7 @@ pub enum Tab {
     Backup,
     Cooler,
     Containers,
+    Scanner,
     Uninstall,
 }
 
@@ -42,6 +43,7 @@ impl Tab {
             Tab::Backup => "Backup",
             Tab::Cooler => "Chłodzenie",
             Tab::Containers => "Kontenery",
+            Tab::Scanner => "Skaner sieci",
             Tab::Uninstall => "Deinstalacja",
         }
     }
@@ -50,7 +52,7 @@ impl Tab {
 const SECTIONS: &[(&str, &[Tab])] = &[
     ("PRZYGOTOWANIE", &[Tab::Imager, Tab::Connection]),
     ("RASPBERRY PI", &[Tab::Dashboard, Tab::Docker, Tab::Homelab, Tab::Pihole, Tab::Backup]),
-    ("NARZĘDZIA", &[Tab::Cooler, Tab::Containers, Tab::Uninstall]),
+    ("NARZĘDZIA", &[Tab::Cooler, Tab::Containers, Tab::Scanner, Tab::Uninstall]),
 ];
 
 type ConfirmAction = Box<dyn FnOnce(&mut App, &egui::Context)>;
@@ -365,6 +367,7 @@ impl eframe::App for App {
                     Tab::Backup => backup_tab::show(self, ui),
                     Tab::Cooler => tools::cooler(self, ui),
                     Tab::Containers => tools::containers(self, ui),
+                    Tab::Scanner => tools::scanner(self, ui),
                     Tab::Uninstall => tools::uninstall(self, ui),
                 }
             });
